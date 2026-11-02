@@ -66,11 +66,16 @@ exports.handler = async (event) => {
     // group existing rows → per-day site/hours/daily-allowances + week-level weekly allowances
     const byDate = {};
     const weekAllowances = [];
+    let weekLocked = false;                     // the weekly allowances were approved
     const day = d => (byDate[d] = byDate[d] || { site: '', lines: [], allowances: [], shiftWorked: '', rosteredAtSave: '' });
     for (const it of entries) {
       const f = it.fields || {};
       const date = String(f.EntryDate || '').slice(0, 10);
       const dd = day(date);
+      const st = String(f.Status || '');
+      const weeklyRow = String(f.RowType || 'Hours') === 'Allowance' && weeklySet.has(String(f.Allowance || f.WorkOrder || '').trim());
+      if (st === 'Approved') { if (weeklyRow) weekLocked = true; else dd.locked = true; }   // approved = locked
+      if (st === 'Rejected' && !weeklyRow) { dd.sentBack = true; if (!dd.sentBackWhy && f.RejectionReason) dd.sentBackWhy = String(f.RejectionReason).trim(); }
       if (f.Site && !dd.site) dd.site = f.Site;
       if (f.ShiftWorked && !dd.shiftWorked) dd.shiftWorked = String(f.ShiftWorked);
       if (f.RosteredShift && !dd.rosteredAtSave) dd.rosteredAtSave = String(f.RosteredShift);
@@ -96,13 +101,16 @@ exports.handler = async (event) => {
       lines: (byDate[date] && byDate[date].lines) || [],
       allowances: (byDate[date] && byDate[date].allowances) || [],
       saved: !!byDate[date],
+      locked: !!(byDate[date] && byDate[date].locked),             // approved — shown, not editable
+      sentBack: !!(byDate[date] && byDate[date].sentBack),
+      sentBackWhy: (byDate[date] && byDate[date].sentBackWhy) || '',
       shiftWorked: (byDate[date] && byDate[date].shiftWorked) || '',
       rosteredAtSave: (byDate[date] && byDate[date].rosteredAtSave) || '',
       rostered: workRoster[date] || [],
       rosterAllowances: allowRoster[date] || [],
     }));
 
-    return { statusCode: 200, headers, body: JSON.stringify({ ok: true, name: user.name, homeSite, contractHours, holidays, leave, closeDayName: wk.closeDayName, weekStart: active.weekStart, weekEnd: active.weekEnd, sites, allowancesBySite, weeklyOptions, workOrders: workOrdersBySite[homeSite] || [], workOrdersBySite, weekAllowances, days, rosterSites: Object.values(sitesMap.byName).filter(x => x.shiftsTeamId).map(x => x.name), rosterErrors: roster.errors, rosterErrorDetail: roster.details || {}, rosterShiftNames, rosterWeekAllowances, weekSaved: entries.length > 0, rejected: !!rejected, rejectionReason: rejected ? rejected.reason : '' }) };
+    return { statusCode: 200, headers, body: JSON.stringify({ ok: true, name: user.name, homeSite, contractHours, holidays, leave, closeDayName: wk.closeDayName, weekStart: active.weekStart, weekEnd: active.weekEnd, sites, allowancesBySite, weeklyOptions, workOrders: workOrdersBySite[homeSite] || [], workOrdersBySite, weekAllowances, weekLocked, days, rosterSites: Object.values(sitesMap.byName).filter(x => x.shiftsTeamId).map(x => x.name), rosterErrors: roster.errors, rosterErrorDetail: roster.details || {}, rosterShiftNames, rosterWeekAllowances, weekSaved: entries.length > 0, rejected: !!rejected, rejectionReason: rejected ? rejected.reason : '' }) };
   } catch (err) {
     console.error(err);
     return { statusCode: 502, headers, body: '{"ok":false,"error":"server"}' };

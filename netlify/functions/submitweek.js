@@ -35,10 +35,22 @@ exports.handler = async (event) => {
     ]);
     const savedWos = new Set(existing.map(it => String((it.fields || {}).WorkOrder || '').trim().toLowerCase()).filter(Boolean));
 
+    // Approved days are locked: a save never changes, deletes or re-sends them (a supervisor
+    // can approve part of a week and send the rest back). Their rows are kept as they are.
+    const isApproved = it => String((it.fields || {}).Status || '') === 'Approved';
+    const isWeeklyRow = it => { const f = it.fields || {}; return String(f.RowType || 'Hours') === 'Allowance' && weeklySet.has(String(f.Allowance || f.WorkOrder || '').trim()); };
+    const rowDate = it => String((it.fields || {}).EntryDate || '').slice(0, 10);
+    const lockedDates = new Set(existing.filter(it => isApproved(it) && !isWeeklyRow(it)).map(rowDate));
+    const weekLocked = existing.some(it => isApproved(it) && isWeeklyRow(it));
+    const keepRow = it => isApproved(it) || (isWeeklyRow(it) ? weekLocked : lockedDates.has(rowDate(it)));
+    // Re-sending a week the supervisor sent back → say so on its rows (shown on their card)
+    const resent = rejected && target === rejected
+      ? ' · Re-sent after being sent back' + (rejected.reason ? ` (“${rejected.reason.replace(/[“”]/g, '"').slice(0, 120)}”)` : '') : '';
+
     const clean = [];
     for (const day of (Array.isArray(data.days) ? data.days : [])) {
       const date = String(day.date || '').slice(0, 10);
-      if (!open.has(date)) continue;
+      if (!open.has(date) || lockedDates.has(date)) continue;
       const site = String(day.site || '').trim();
       if (!site) continue;
       if (!activeSites.has(site)) return bad('Unknown or inactive site: ' + site);
@@ -61,7 +73,7 @@ exports.handler = async (event) => {
       const workShifts = (roster.byDate[date] || []).filter(x => !allowanceForShift(x.name, allowancesBySite[x.site]));   // On call etc. are allowances, not the shift
       clean.push({ date, site, lines, allowances, shiftWorked, rosteredShift: rosterLabel(workShifts).slice(0, 255) });
     }
-    const weekAllowances = (Array.isArray(data.weekAllowances) ? data.weekAllowances : [])
+    const weekAllowances = (weekLocked ? [] : Array.isArray(data.weekAllowances) ? data.weekAllowances : [])
       .map(a => String(a || '').trim())
       .filter(a => weeklySet.has(a));             // weekly allowances = the home site's
 
@@ -99,6 +111,8 @@ exports.handler = async (event) => {
       Notes: 'Staff app weekly allowance · ' + user.email,
     })));
 
+    if (resent) for (const g of groups) for (const f of g) f.Notes += resent;
+
     // REPLACE the week: write the new rows first; if anything fails, remove what was
     // written and leave the old week untouched. Only after a full write are the old rows removed.
     const cols = {};                                  // optional columns found missing + comment counts (shared by the save)
@@ -109,7 +123,7 @@ exports.handler = async (event) => {
       await pool(createdIds.slice(), 4, id => deleteItem(token, id).catch(() => {}));
       throw e;
     }
-    await pool(existing, 4, it => deleteItem(token, it.id));
+    await pool(existing.filter(it => !keepRow(it)), 4, it => deleteItem(token, it.id));
     const created = createdIds.length;
     return { statusCode: 200, headers, body: JSON.stringify({ ok: true, created, commentsShortened: cols.shortened || 0, commentsDropped: cols.dropped || 0, jobsDropped: cols.jobsDropped || 0, weekStart: wk.weekStart, weekEnd: wk.weekEnd }) };
   } catch (err) {

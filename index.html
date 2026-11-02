@@ -48,6 +48,11 @@
   .sugg div{padding:10px 11px;font-size:14px;cursor:pointer;border-bottom:1px solid #f0f2f5;}
   .sugg div:last-child{border-bottom:none;}
   .sugg .new{color:var(--brand);font-weight:600;}
+  .day.locked{background:#f5f8f5;}
+  .lkok{font-size:12px;font-weight:700;color:#0f7b3f;margin:2px 0 6px;}
+  .lkline{display:flex;justify-content:space-between;gap:8px;font-size:14px;padding:3px 0;}
+  .lkc{color:var(--muted,#6a7280);font-size:12.5px;}
+  .sbday{background:#fdeceb;border:1px solid #f0a9a4;color:#8a1a14;border-radius:8px;padding:6px 10px;font-size:12.5px;font-weight:600;margin:4px 0 6px;}
   .sugg .none{color:var(--muted);cursor:default;font-size:13px;}
   .gwo input.wobad{border-color:#d93025;background:#fdeceb;}
   .addline{width:100%;padding:9px;background:#eef5fc;color:var(--brand);border:1.5px dashed var(--brand);border-radius:8px;font-size:13.5px;font-weight:600;cursor:pointer;margin-top:2px;}
@@ -269,13 +274,15 @@ async function loadWeek(){
       days:(data.days||[]).map(d=>({ date:d.date, site:d.site||data.homeSite||'',
         lines:(d.lines||[]).map(l=>({wo:String(l.wo||''),hr:(l.hr!=null?String(l.hr):''),comment:String(l.comment||''),jobs:(l.jobs||[]).slice()})),
         allowances:(d.allowances||[]).slice(),
-        rostered:(d.rostered||[]), rosterAllow:(d.rosterAllowances||[]), shiftWorked:String(d.shiftWorked||'') })) };
+        rostered:(d.rostered||[]), rosterAllow:(d.rosterAllowances||[]), shiftWorked:String(d.shiftWorked||''),
+        locked:!!d.locked, sentBack:!!d.sentBack, sentBackWhy:String(d.sentBackWhy||'') })), weekLocked:!!data.weekLocked };
     SAVED_WOS=new Set(WEEK.days.flatMap(d=>d.lines.map(l=>l.wo.trim().toLowerCase())).filter(Boolean));
     // Days not saved yet start from the week's (fixed) roster: its site, shift and matching allowances.
     // Saved days keep exactly what the person entered.
     (data.days||[]).forEach((d,di)=>{ const r=(d.rostered||[])[0]; if(d.saved || !r) return;
       const day=WEEK.days[di]; if(SITES.includes(r.site)) day.site=r.site; applyShift(day,'',r.name); });
     (data.days||[]).forEach((d,di)=>{ if(!d.saved) applyHoliday(WEEK.days[di]); });   // public holiday → its allowance ticked
+    WEEK_SNAP=weekSnap();
     restoreDraft();
     renderWeek();
     setCountdown(nextPayrollSend(WEEK.closeDayName));
@@ -326,8 +333,10 @@ function renderWeek(){
      <div class="close">${WEEK.rejected?'Fix this week and tap Save week to send it back for approval.':'Open until '+esc(WEEK.closeDayName)+' — re-enter any time to change it.'}</div>`;
   document.getElementById('days').innerHTML=weekAllowHtml()+WEEK.days.map((d,di)=>{
     const tot=d.lines.reduce((s,l)=>s+(parseFloat(l.hr)||0),0).toFixed(1);
+    if(d.locked) return lockedDayHtml(d,tot);
     return `<div class="day">
       <div class="dayhd"><span class="dayname">${dayLabel(d.date)}</span><span class="daytot" id="dt${di}">${tot}h</span></div>
+      ${sentBackHtml(d)}
       ${holidayName(d)?`<div class="phol">🎉 Public holiday — ${h(holidayName(d))}</div>`:''}
       ${LEAVE[d.date]?`<div class="lvday">🏖 ${h(LEAVE[d.date].type)}${LEAVE[d.date].hours?` — ${LEAVE[d.date].hours} h`:''} (approved leave)</div>`:''}
       ${shiftHtml(di,d)}
@@ -396,8 +405,19 @@ function applyShift(day,oldName,newName){
 }
 function setShift(di,name){ const d=WEEK.days[di]; applyShift(d,d.shiftWorked,name); renderWeek(); }
 function toggleAllow(di,name,on){ const arr=WEEK.days[di].allowances; const i=arr.indexOf(name); if(on&&i<0)arr.push(name); else if(!on&&i>=0)arr.splice(i,1); }
+// A day the supervisor approved is locked: shown, not editable, and not sent again.
+function lockedDayHtml(d,tot){
+  const lines=d.lines.map(l=>`<div class="lkline"><span>${esc(l.wo)}${l.comment?` <span class="lkc">— ${esc(l.comment)}</span>`:''}</span><span>${esc(String(l.hr))} h</span></div>`).join('');
+  const al=(d.allowances||[]).length?`<div class="lkc">${esc(d.allowances.join(', '))}</div>`:'';
+  return `<div class="day locked"><div class="dayhd"><span class="dayname">${dayLabel(d.date)}</span><span class="daytot">${tot}h</span></div><div class="lkok">✓ Approved — locked</div>${lines}${al}</div>`;
+}
+function sentBackHtml(d){ return d.sentBack?`<div class="sbday">↩ Sent back${d.sentBackWhy?': “'+esc(d.sentBackWhy)+'”':''} — fix this day and tap Save week.</div>`:''; }
+// What a save would send, to warn before re-sending a sent-back week with nothing changed
+function weekSnap(){ return JSON.stringify([WEEK.days.filter(d=>!d.locked).map(d=>[d.date,d.site||'',d.lines.map(l=>[String(l.wo||'').trim(),parseFloat(l.hr)||0,String(l.comment||'').trim(),(l.jobs||[]).slice().sort()]),(d.allowances||[]).slice().sort()]),WEEK_ALLOWANCES.slice().sort()]); }
+let WEEK_SNAP='';
 function weekAllowHtml(){
   if(!WEEKLY_OPTIONS.length) return '';
+  if(WEEK.weekLocked) return WEEK_ALLOWANCES.length?`<div class="day locked"><div class="allow-h">Weekly allowances</div><div class="lkok">✓ Approved — locked</div><div class="lkc">${esc(WEEK_ALLOWANCES.join(', '))}</div></div>`:'';
   const fromRoster=ROSTER_WEEK_ALLOW.length?`<div class="msel-note">📟 Rostered in Teams: ${h(ROSTER_WEEK_ALLOW.join(', '))} — untick if you weren’t on call.</div>`:'';
   return `<div class="day"><div class="allow-h" style="margin-bottom:6px">Weekly allowances</div>${mselHtml('w',WEEKLY_OPTIONS,WEEK_ALLOWANCES,'toggleWeekAllow(')}${fromRoster}</div>`;
 }
@@ -436,7 +456,7 @@ function pick(di,li,wo){ WEEK.days[di].lines[li].wo=wo; renderWeek(); }
 // rather than dropping them (and their comments) without a word.
 function incompleteLines(){
   const out=[];
-  WEEK.days.forEach(d=>d.lines.forEach((l,li)=>{
+  WEEK.days.filter(d=>!d.locked).forEach(d=>d.lines.forEach((l,li)=>{
     const any=String(l.wo||'').trim()||String(l.hr||'').trim()||String(l.comment||'').trim();
     if(any && !(String(l.wo||'').trim() && parseFloat(l.hr)>0)) out.push(`${dayLabel(d.date)} line ${li+1}: ${String(l.wo||'').trim()?'no hours':'no work order'}`);
     else if(any && !okWo(WEEK.days.indexOf(d),l.wo)) out.push(`${dayLabel(d.date)} line ${li+1}: “${String(l.wo).trim()}” isn’t on the work orders list`);
@@ -451,12 +471,13 @@ function saveWarnings(data){
   if(w.length) alert('Week saved, but '+w.join(' and ')+'. Please let your supervisor know.');
 }
 async function submitWeek(){
+  if(WEEK.rejected && weekSnap()===WEEK_SNAP && !confirm('You haven’t changed anything on this sent-back week. Send it back to your supervisor unchanged?')) return;
   const bad=incompleteLines();
   if(bad.length && !confirm('These lines are missing a work order or hours, or the work order isn’t on the list, so they — and their comments — won’t be saved:\n\n'+bad.join('\n')+'\n\nSave the rest anyway? (Cancel to go back and fix them.)')) return;
-  const days=WEEK.days.map((d,di)=>({ date:d.date, site:d.site,
+  const days=WEEK.days.map((d,di)=>({ date:d.date, site:d.site, locked:!!d.locked,
     lines:d.lines.filter((l,li)=>l.wo.trim()&&parseFloat(l.hr)>0&&okWo(di,l.wo)).map(l=>({wo:l.wo.trim(),hr:parseFloat(l.hr),comment:String(l.comment||'').trim().slice(0,500),jobs:(l.jobs||[]).slice()})),
     allowances:(d.allowances||[]), shiftWorked:d.shiftWorked||'' }))
-    .filter(d=>d.site && (d.lines.length || d.allowances.length));
+    .filter(d=>!d.locked && d.site && (d.lines.length || d.allowances.length));
   const noHours=days.filter(d=>!d.lines.length && d.allowances.some(a=>a!==holidayAllowance(d))).map(d=>`${dayLabel(d.date)}: ${d.allowances.join(', ')}`);   // a public holiday on its own is fine
   if(noHours.length && !confirm('These days have allowances but no hours:\n\n'+noHours.join('\n')+'\n\nSubmit them anyway? (Cancel to go back and fix — e.g. untick if you didn’t work.)')) return;
   const btn=document.getElementById('submit'); btn.disabled=true; btn.textContent='Saving…';
@@ -502,7 +523,7 @@ function tickCountdown(){
 setInterval(tickCountdown,30000);
 
 /* Version badge (shown on every screen) + always-check-for-updates on load */
-const APP_VERSION='1.4';
+const APP_VERSION='1.5';
 document.getElementById('verbadge').textContent='v'+APP_VERSION;
 document.getElementById('signinVer').textContent='Version '+APP_VERSION;
 if('serviceWorker' in navigator && location.hostname!=='localhost' && location.hostname!=='127.0.0.1'){
