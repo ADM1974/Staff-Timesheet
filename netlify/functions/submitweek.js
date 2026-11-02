@@ -45,10 +45,9 @@ exports.handler = async (event) => {
       const lines = (Array.isArray(day.lines) ? day.lines : [])
         .map(l => ({ wo: String(l.wo || '').trim().slice(0, 200), hr: parseFloat(l.hr), comment: String(l.comment || '').trim().slice(0, 500), jobs: Array.isArray(l.jobs) ? l.jobs.map(x => String(x || '').trim()) : [] }))
         .filter(l => l.wo && l.hr > 0 && l.hr <= 24);
-      for (const l of lines) {                      // only work orders on the list for the day's site
-        const wo = listedWorkOrder(woBySite, site, l.wo, savedWos);
-        if (!wo) return bad(`“${l.wo}” isn’t on the work orders list for ${site}. Pick one from the list, or ask your supervisor to add it.`);
-        l.wo = wo;
+      for (const l of lines) {                      // typed references (e.g. Maximo job numbers) are allowed;
+        const wo = listedWorkOrder(woBySite, site, l.wo, savedWos);   // a listed work order keeps the list's spelling
+        if (wo) l.wo = wo;
       }
       const siteAllow = allowancesBySite[site] || {};
       const perJob = new Set(siteAllow.perJob || []);

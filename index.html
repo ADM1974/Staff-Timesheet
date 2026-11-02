@@ -413,19 +413,20 @@ function calcWeekTotal(){
   const over=CONTRACT_HRS?Math.round((t-CONTRACT_HRS)*100)/100:0;
   document.getElementById('overNote').textContent=over>0?`⚠ ${over.toFixed(1)} h over your ${CONTRACT_HRS} h contract — your senior approver will need to OK the week.`:'';
 }
-// Only work orders on the list for the day's site can be used (the supervisor sets them up
-// in Manage work orders). Ones already saved on this week stay allowed.
+// Work orders: the site's list (set up in Manage work orders) is offered as suggestions, but
+// staff can also type their own reference, e.g. a Maximo job number. A typed value that matches
+// a listed work order is saved with the list's spelling.
 let SAVED_WOS=new Set();
 function woList(di){ return WO_BY_SITE[WEEK.days[di].site]||[]; }
-function okWo(di,v){ const k=String(v||'').trim().toLowerCase(); return woList(di).some(w=>w.toLowerCase()===k)||SAVED_WOS.has(k); }
+function okWo(di,v){ return !!String(v||'').trim(); }
 function fixWo(di,li){ const l=WEEK.days[di].lines[li]; const k=l.wo.trim().toLowerCase(); const w=woList(di).find(x=>x.toLowerCase()===k); if(w&&w!==l.wo){ l.wo=w; renderWeek(); } }   // the list's spelling
 function suggest(di,li,v){
   const box=document.getElementById('sg'+di+'_'+li); if(!box)return; v=(v||'').trim();
   const all=woList(di), site=WEEK.days[di].site;
   let m=all.filter(w=>w.toLowerCase().includes(v.toLowerCase()));
   let html=m.map(w=>`<div onmousedown="pick(${di},${li},'${w.replace(/'/g,"\\'")}')">${esc(w)}</div>`).join('');
-  if(!all.length) html=`<div class="none">No work orders set up${site?' for '+esc(site):''} yet — ask your supervisor.</div>`;
-  else if(v && !m.length) html=`<div class="none">Not on the list — pick a work order from the list.</div>`;
+  if(v && !all.some(w=>w.toLowerCase()===v.toLowerCase())) html+=`<div onmousedown="pick(${di},${li},'${v.replace(/\\/g,'\\\\').replace(/'/g,"\\'").replace(/"/g,'&quot;').replace(/</g,'&lt;')}')">+ Use “${esc(v)}”</div>`;
+  if(!html && !v) html=all.length?'':`<div class="none">Type a work order or job number (e.g. Maximo)</div>`;
   box.innerHTML=html; box.style.display=html?'block':'none';
 }
 function hideSugg(di,li){ setTimeout(()=>{const b=document.getElementById('sg'+di+'_'+li); if(b)b.style.display='none';},150); }
@@ -501,7 +502,7 @@ function tickCountdown(){
 setInterval(tickCountdown,30000);
 
 /* Version badge (shown on every screen) + always-check-for-updates on load */
-const APP_VERSION='1.3';
+const APP_VERSION='1.4';
 document.getElementById('verbadge').textContent='v'+APP_VERSION;
 document.getElementById('signinVer').textContent='Version '+APP_VERSION;
 if('serviceWorker' in navigator && location.hostname!=='localhost' && location.hostname!=='127.0.0.1'){
