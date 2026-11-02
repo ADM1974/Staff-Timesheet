@@ -252,8 +252,11 @@ async function getWorkOrders(token, siteId, siteName) {
     .filter(it => {
       const f = it.fields || {};
       if (f.Active === false) return false;
-      const byId = wantId && String(f.SiteLookupId != null ? f.SiteLookupId : '') === wantId;
-      const byName = wantName && String(f.Site || '').trim().toLowerCase() === wantName;
+      // Site: one lookup, several ("Allow multiple values"), or text — one name or "BNE; SYD".
+      // Blank = no site, so it's not shown (unlike allowances, where blank = every site).
+      const byId = wantId && (allowanceSites(f).ids || []).includes(wantId);
+      const text = typeof f.Site === 'string' ? f.Site.trim().toLowerCase() : '';
+      const byName = wantName && (text === wantName || text.split(/[;,]/).map(x => x.trim()).includes(wantName));
       return byId || byName;
     })
     .map(it => String((it.fields || {}).Title || '').trim())
