@@ -264,6 +264,35 @@ async function getWorkOrders(token, siteId, siteName) {
     .sort((a, b) => a.localeCompare(b));
 }
 
+// Every active work order, by site name → { site: [titles] }. A row shows only at the sites
+// in its Site column (one, several, or "BNE; SYD" as text); blank = no site.
+async function getWorkOrdersBySite(token, sitesMap) {
+  const base = `https://graph.microsoft.com/v1.0/sites/${process.env.SP_SITE_ID}`;
+  const list = await findList(token, 'workorders').catch(() => null);
+  if (!list) return {};
+  const r = await fetch(`${base}/lists/${list.id}/items?expand=fields&$top=999`, { headers: { Authorization: 'Bearer ' + token } });
+  if (!r.ok) return {};
+  const out = {};
+  for (const it of ((await r.json()).value || [])) {
+    const f = it.fields || {};
+    const title = String(f.Title || '').trim();
+    if (!title || f.Active === false) continue;
+    const names = (allowanceSites(f).ids || []).map(id => sitesMap.byId[id]).filter(Boolean);
+    if (typeof f.Site === 'string') for (const n of f.Site.split(/[;,]/).map(x => x.trim().toLowerCase()).filter(Boolean)) {
+      const s = sitesMap.byName[n]; if (s && s.name) names.push(s.name);
+    }
+    for (const s of new Set(names)) if (!(out[s] = out[s] || []).includes(title)) out[s].push(title);
+  }
+  for (const s of Object.keys(out)) out[s].sort((a, b) => a.localeCompare(b));
+  return out;
+}
+// Is this work order allowed at the site? → the list's spelling, or '' (not on the list).
+// Ones already saved on the week stay allowed, so an older week can still be re-saved.
+function listedWorkOrder(woBySite, site, wo, saved) {
+  const k = String(wo || '').trim().toLowerCase();
+  return (woBySite[site] || []).find(w => w.toLowerCase() === k) || (saved && saved.has(k) ? String(wo).trim() : '');
+}
+
 function nzDateInfo() {
   const s = new Intl.DateTimeFormat('en-CA', { timeZone: 'Pacific/Auckland', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
   const [y, m, d] = s.split('-').map(Number);
@@ -427,6 +456,8 @@ exports.findList = findList;
 exports.getAllowancesBySite = getAllowancesBySite;
 exports.allowedOnDate = allowedOnDate;
 exports.getWorkOrders = getWorkOrders;
+exports.getWorkOrdersBySite = getWorkOrdersBySite;
+exports.listedWorkOrder = listedWorkOrder;
 exports.weekContext = weekContext;
 exports.getUserEntries = getUserEntries;
 exports.getRejectedWeek = getRejectedWeek;

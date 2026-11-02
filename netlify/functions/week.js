@@ -2,7 +2,7 @@
 // The week is driven by their HOME site's close day (Workers list, by email).
 // Also returns each day's rostered shift (Teams Shifts, as captured at the start of the
 // week — see roster-snapshot.js) and what was saved: the shift they say they worked.
-const { getAppToken, validateStaffToken, getSitesMap, getWorkerInfo, getAllowancesBySite, weekContext, getUserEntries, getUserRows, getWorkOrders, getRejectedWeek, shiftKey } = require('./staff');
+const { getAppToken, validateStaffToken, getSitesMap, getWorkerInfo, getAllowancesBySite, weekContext, getUserEntries, getUserRows, getWorkOrdersBySite, getRejectedWeek, shiftKey } = require('./staff');
 const { getRoster, allowanceForShift } = require('./roster-snapshot');
 const { holidaysBySite } = require('./holidays');
 const L = require('./leave-core');
@@ -42,8 +42,8 @@ exports.handler = async (event) => {
     const weeklyOptions = ((allowancesBySite[homeSite] || {}).weekly) || []; // staff weekly = home site
     const weeklySet = new Set(weeklyOptions);
     const entries = await getUserEntries(token, user.id, active.weekStart, active.weekEnd, rows);
-    const [workOrders, roster, holidays, leave] = await Promise.all([
-      getWorkOrders(token, homeInfo.id, homeSite),                         // typeahead for the home site
+    const [workOrdersBySite, roster, holidays, leave] = await Promise.all([
+      getWorkOrdersBySite(token, sitesMap),                                // the only work orders allowed, per site
       getRoster(token, user.id, sitesMap, active.days),                    // fixed at the start of each week
       holidaysBySite(token, sitesMap, active.weekStart, active.weekEnd).catch(() => ({})),   // {site:{date:name}}
       weekLeave(token, user, active.weekStart, active.weekEnd).catch(e => { console.warn('week leave', e.message); return {}; }),
@@ -102,7 +102,7 @@ exports.handler = async (event) => {
       rosterAllowances: allowRoster[date] || [],
     }));
 
-    return { statusCode: 200, headers, body: JSON.stringify({ ok: true, name: user.name, homeSite, contractHours, holidays, leave, closeDayName: wk.closeDayName, weekStart: active.weekStart, weekEnd: active.weekEnd, sites, allowancesBySite, weeklyOptions, workOrders, weekAllowances, days, rosterSites: Object.values(sitesMap.byName).filter(x => x.shiftsTeamId).map(x => x.name), rosterErrors: roster.errors, rosterErrorDetail: roster.details || {}, rosterShiftNames, rosterWeekAllowances, weekSaved: entries.length > 0, rejected: !!rejected, rejectionReason: rejected ? rejected.reason : '' }) };
+    return { statusCode: 200, headers, body: JSON.stringify({ ok: true, name: user.name, homeSite, contractHours, holidays, leave, closeDayName: wk.closeDayName, weekStart: active.weekStart, weekEnd: active.weekEnd, sites, allowancesBySite, weeklyOptions, workOrders: workOrdersBySite[homeSite] || [], workOrdersBySite, weekAllowances, days, rosterSites: Object.values(sitesMap.byName).filter(x => x.shiftsTeamId).map(x => x.name), rosterErrors: roster.errors, rosterErrorDetail: roster.details || {}, rosterShiftNames, rosterWeekAllowances, weekSaved: entries.length > 0, rejected: !!rejected, rejectionReason: rejected ? rejected.reason : '' }) };
   } catch (err) {
     console.error(err);
     return { statusCode: 502, headers, body: '{"ok":false,"error":"server"}' };

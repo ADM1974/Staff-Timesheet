@@ -2,7 +2,7 @@
 // open week: the new rows are written first and only then are the old ones removed,
 // so a save that fails part-way is undone and leaves the week as it was. Week boundary is the home site's; hours are per
 // the day's chosen site; allowances are validated against that day's site.
-const { getAppToken, validateStaffToken, getActiveSites, getSitesMap, getHomeSite, getAllowancesBySite, allowedOnDate, weekContext, getUserEntries, getRejectedWeek, createItemResilient, deleteItem, pool } = require('./staff');
+const { getAppToken, validateStaffToken, getActiveSites, getSitesMap, getHomeSite, getAllowancesBySite, allowedOnDate, weekContext, getUserEntries, getRejectedWeek, createItemResilient, deleteItem, pool, getWorkOrdersBySite, listedWorkOrder } = require('./staff');
 const { getRoster, rosterLabel, allowanceForShift } = require('./roster-snapshot');
 
 exports.handler = async (event) => {
@@ -29,6 +29,11 @@ exports.handler = async (event) => {
     const allowancesBySite = await getAllowancesBySite(token, sitesMap);
     const weeklySet = new Set(((allowancesBySite[homeSite] || {}).weekly) || []);
     const roster = await getRoster(token, user.id, sitesMap, target.days);   // the week's fixed roster (not trusted from the phone)
+    const [woBySite, existing] = await Promise.all([
+      getWorkOrdersBySite(token, sitesMap),
+      getUserEntries(token, user.id, target.weekStart, target.weekEnd),
+    ]);
+    const savedWos = new Set(existing.map(it => String((it.fields || {}).WorkOrder || '').trim().toLowerCase()).filter(Boolean));
 
     const clean = [];
     for (const day of (Array.isArray(data.days) ? data.days : [])) {
@@ -40,6 +45,11 @@ exports.handler = async (event) => {
       const lines = (Array.isArray(day.lines) ? day.lines : [])
         .map(l => ({ wo: String(l.wo || '').trim().slice(0, 200), hr: parseFloat(l.hr), comment: String(l.comment || '').trim().slice(0, 500), jobs: Array.isArray(l.jobs) ? l.jobs.map(x => String(x || '').trim()) : [] }))
         .filter(l => l.wo && l.hr > 0 && l.hr <= 24);
+      for (const l of lines) {                      // only work orders on the list for the day's site
+        const wo = listedWorkOrder(woBySite, site, l.wo, savedWos);
+        if (!wo) return bad(`“${l.wo}” isn’t on the work orders list for ${site}. Pick one from the list, or ask your supervisor to add it.`);
+        l.wo = wo;
+      }
       const siteAllow = allowancesBySite[site] || {};
       const perJob = new Set(siteAllow.perJob || []);
       for (const l of lines) l.jobs = [...new Set(l.jobs.filter(a => perJob.has(a)))];   // per-job allowances of the day's site
@@ -92,7 +102,6 @@ exports.handler = async (event) => {
 
     // REPLACE the week: write the new rows first; if anything fails, remove what was
     // written and leave the old week untouched. Only after a full write are the old rows removed.
-    const existing = await getUserEntries(token, user.id, target.weekStart, target.weekEnd);
     const cols = {};                                  // optional columns found missing + comment counts (shared by the save)
     const createdIds = [];
     try {

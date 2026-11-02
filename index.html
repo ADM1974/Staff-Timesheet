@@ -48,6 +48,8 @@
   .sugg div{padding:10px 11px;font-size:14px;cursor:pointer;border-bottom:1px solid #f0f2f5;}
   .sugg div:last-child{border-bottom:none;}
   .sugg .new{color:var(--brand);font-weight:600;}
+  .sugg .none{color:var(--muted);cursor:default;font-size:13px;}
+  .gwo input.wobad{border-color:#d93025;background:#fdeceb;}
   .addline{width:100%;padding:9px;background:#eef5fc;color:var(--brand);border:1.5px dashed var(--brand);border-radius:8px;font-size:13.5px;font-weight:600;cursor:pointer;margin-top:2px;}
   .totbar{display:flex;justify-content:space-between;align-items:center;margin:6px 2px 4px;font-size:15px;padding-top:8px;border-top:2px solid var(--line);}
   .totbar b{font-size:20px;color:var(--brand-dark);}
@@ -142,6 +144,7 @@
 <script src="leave-ui.js"></script>
 <script>
 let WORKORDERS = [];   // per-site, loaded from the WorkOrders SharePoint list on each week load
+let WO_BY_SITE = {};   // { site: [work orders] } — a day's line can only use its site's list
 let msalInstance=null, account=null, WEEK=null, SITES=[], ALLOWANCES_BY_SITE={}, WEEKLY_OPTIONS=[], WEEK_ALLOWANCES=[], userName='there', userEmail='';
 let LEAVE={}, LEAVE_UI=null;   // {date:{type,hours}} approved leave this week; the Leave tab once opened
 let HOLIDAYS={}, CONTRACT_HRS=0;   // {site:{date:name}} public holidays; weekly contract hours (Workers.ContractHours, 0 = not set)
@@ -255,6 +258,7 @@ async function loadWeek(){
     SITES=data.sites||[];
     ALLOWANCES_BY_SITE=data.allowancesBySite||{};
     WORKORDERS=data.workOrders||[];
+    WO_BY_SITE=data.workOrdersBySite||{[data.homeSite||'']:WORKORDERS};
     WEEKLY_OPTIONS=data.weeklyOptions||[];
     WEEK_ALLOWANCES=(data.weekAllowances||[]).slice();
     HOLIDAYS=data.holidays||{}; CONTRACT_HRS=Number(data.contractHours)||0; LEAVE=data.leave||{};
@@ -266,6 +270,7 @@ async function loadWeek(){
         lines:(d.lines||[]).map(l=>({wo:String(l.wo||''),hr:(l.hr!=null?String(l.hr):''),comment:String(l.comment||''),jobs:(l.jobs||[]).slice()})),
         allowances:(d.allowances||[]).slice(),
         rostered:(d.rostered||[]), rosterAllow:(d.rosterAllowances||[]), shiftWorked:String(d.shiftWorked||'') })) };
+    SAVED_WOS=new Set(WEEK.days.flatMap(d=>d.lines.map(l=>l.wo.trim().toLowerCase())).filter(Boolean));
     // Days not saved yet start from the week's (fixed) roster: its site, shift and matching allowances.
     // Saved days keep exactly what the person entered.
     (data.days||[]).forEach((d,di)=>{ const r=(d.rostered||[])[0]; if(d.saved || !r) return;
@@ -282,8 +287,9 @@ function lineHtml(di,li,l){
     <div class="row2" style="margin-top:6px">
       <div class="gwo combo">
         <input inputmode="text" placeholder="Work order…" value="${esc(l.wo)}"
-          oninput="WEEK.days[${di}].lines[${li}].wo=this.value;suggest(${di},${li},this.value)"
-          onfocus="suggest(${di},${li},this.value)" onblur="hideSugg(${di},${li})">
+          class="${l.wo.trim()&&!okWo(di,l.wo)?'wobad':''}"
+          oninput="WEEK.days[${di}].lines[${li}].wo=this.value;this.classList.toggle('wobad',!!this.value.trim()&&!okWo(${di},this.value));suggest(${di},${li},this.value)"
+          onfocus="suggest(${di},${li},this.value)" onblur="hideSugg(${di},${li});fixWo(${di},${li})">
         <div class="sugg" id="sg${di}_${li}" style="display:none"></div>
       </div>
       <input class="ghr" type="number" step="0.25" min="0" inputmode="decimal" placeholder="hrs" value="${esc(l.hr)}"
@@ -407,11 +413,19 @@ function calcWeekTotal(){
   const over=CONTRACT_HRS?Math.round((t-CONTRACT_HRS)*100)/100:0;
   document.getElementById('overNote').textContent=over>0?`⚠ ${over.toFixed(1)} h over your ${CONTRACT_HRS} h contract — your senior approver will need to OK the week.`:'';
 }
+// Only work orders on the list for the day's site can be used (the supervisor sets them up
+// in Manage work orders). Ones already saved on this week stay allowed.
+let SAVED_WOS=new Set();
+function woList(di){ return WO_BY_SITE[WEEK.days[di].site]||[]; }
+function okWo(di,v){ const k=String(v||'').trim().toLowerCase(); return woList(di).some(w=>w.toLowerCase()===k)||SAVED_WOS.has(k); }
+function fixWo(di,li){ const l=WEEK.days[di].lines[li]; const k=l.wo.trim().toLowerCase(); const w=woList(di).find(x=>x.toLowerCase()===k); if(w&&w!==l.wo){ l.wo=w; renderWeek(); } }   // the list's spelling
 function suggest(di,li,v){
   const box=document.getElementById('sg'+di+'_'+li); if(!box)return; v=(v||'').trim();
-  let m=WORKORDERS.filter(w=>w.toLowerCase().includes(v.toLowerCase()));
-  let html=m.map(w=>`<div onmousedown="pick(${di},${li},'${w.replace(/'/g,"\\'")}')">${w}</div>`).join('');
-  if(v && !WORKORDERS.some(w=>w.toLowerCase()===v.toLowerCase())) html+=`<div class="new" onmousedown="pick(${di},${li},'${v.replace(/'/g,"\\'")}')">+ Use: “${v}”</div>`;
+  const all=woList(di), site=WEEK.days[di].site;
+  let m=all.filter(w=>w.toLowerCase().includes(v.toLowerCase()));
+  let html=m.map(w=>`<div onmousedown="pick(${di},${li},'${w.replace(/'/g,"\\'")}')">${esc(w)}</div>`).join('');
+  if(!all.length) html=`<div class="none">No work orders set up${site?' for '+esc(site):''} yet — ask your supervisor.</div>`;
+  else if(v && !m.length) html=`<div class="none">Not on the list — pick a work order from the list.</div>`;
   box.innerHTML=html; box.style.display=html?'block':'none';
 }
 function hideSugg(di,li){ setTimeout(()=>{const b=document.getElementById('sg'+di+'_'+li); if(b)b.style.display='none';},150); }
@@ -424,6 +438,7 @@ function incompleteLines(){
   WEEK.days.forEach(d=>d.lines.forEach((l,li)=>{
     const any=String(l.wo||'').trim()||String(l.hr||'').trim()||String(l.comment||'').trim();
     if(any && !(String(l.wo||'').trim() && parseFloat(l.hr)>0)) out.push(`${dayLabel(d.date)} line ${li+1}: ${String(l.wo||'').trim()?'no hours':'no work order'}`);
+    else if(any && !okWo(WEEK.days.indexOf(d),l.wo)) out.push(`${dayLabel(d.date)} line ${li+1}: “${String(l.wo).trim()}” isn’t on the work orders list`);
   }));
   return out;
 }
@@ -436,9 +451,9 @@ function saveWarnings(data){
 }
 async function submitWeek(){
   const bad=incompleteLines();
-  if(bad.length && !confirm('These lines are missing a work order or hours, so they — and their comments — won’t be saved:\n\n'+bad.join('\n')+'\n\nSave the rest anyway? (Cancel to go back and fix them.)')) return;
-  const days=WEEK.days.map(d=>({ date:d.date, site:d.site,
-    lines:d.lines.filter(l=>l.wo.trim()&&parseFloat(l.hr)>0).map(l=>({wo:l.wo.trim(),hr:parseFloat(l.hr),comment:String(l.comment||'').trim().slice(0,500),jobs:(l.jobs||[]).slice()})),
+  if(bad.length && !confirm('These lines are missing a work order or hours, or the work order isn’t on the list, so they — and their comments — won’t be saved:\n\n'+bad.join('\n')+'\n\nSave the rest anyway? (Cancel to go back and fix them.)')) return;
+  const days=WEEK.days.map((d,di)=>({ date:d.date, site:d.site,
+    lines:d.lines.filter((l,li)=>l.wo.trim()&&parseFloat(l.hr)>0&&okWo(di,l.wo)).map(l=>({wo:l.wo.trim(),hr:parseFloat(l.hr),comment:String(l.comment||'').trim().slice(0,500),jobs:(l.jobs||[]).slice()})),
     allowances:(d.allowances||[]), shiftWorked:d.shiftWorked||'' }))
     .filter(d=>d.site && (d.lines.length || d.allowances.length));
   const noHours=days.filter(d=>!d.lines.length && d.allowances.some(a=>a!==holidayAllowance(d))).map(d=>`${dayLabel(d.date)}: ${d.allowances.join(', ')}`);   // a public holiday on its own is fine
