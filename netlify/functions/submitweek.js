@@ -19,6 +19,10 @@ exports.handler = async (event) => {
     const token = await getAppToken();
     const sitesMap = await getSitesMap(token);
     const homeSite = await getHomeSite(token, user.email, sitesMap);
+    // No home site = not on the Workers list. Without it the pay-week boundary can't be
+    // worked out (it would default to a Sunday close and mis-date the week), so refuse the
+    // save until the office adds them. Prevents invisible / wrongly-dated timesheets.
+    if (!homeSite) return bad("Your site isn't set up yet, so this week can't be saved. Please ask the office to add you to the staff list, then re-open the app.");
     const closeDayIdx = (sitesMap.byName[String(homeSite || '').toLowerCase()] || {}).closeDayIndex || 0;
     const wk = weekContext(closeDayIdx);
     const rejected = await getRejectedWeek(token, user.id, closeDayIdx);

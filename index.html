@@ -324,8 +324,12 @@ function renderWeek(){
   const rejectBanner = WEEK.rejected
     ? `<div style="background:#fdeceb;border:1px solid #f0a9a4;color:#8a1a14;border-radius:9px;padding:9px 12px;font-size:13px;font-weight:600;margin-bottom:10px">⚠️ This week was sent back${WEEK.rejectionReason?': “'+esc(WEEK.rejectionReason)+'”':''}. Please fix it and submit again.</div>`
     : '';
+  // No home site = this person isn't on the Workers list yet. Their pay week can't be
+  // worked out, so block saving until the office adds them (prevents mis-dated weeks).
+  const noHomeBanner = WEEK.homeSite ? '' :
+    `<div style="background:#fdeceb;border:1px solid #f0a9a4;color:#8a1a14;border-radius:9px;padding:10px 12px;font-size:13px;font-weight:600;margin-bottom:10px">⚠️ Your site isn’t set up yet, so this week can’t be saved. Please ask the office to add you to the staff list — then re-open this app.</div>`;
   document.getElementById('weekHead').innerHTML=
-    rejectBanner+
+    rejectBanner+noHomeBanner+
     `<div class="sh">Hi ${esc(firstName(userName))} — your timesheet</div>
      <div class="rng">${dayLabel(WEEK.weekStart)} – ${dayLabel(WEEK.weekEnd)}</div>
      <div class="diag" style="font-size:11px;color:#8a8f98;margin-top:2px">${esc(userEmail||'?')} · home site: ${WEEK.homeSite?esc(WEEK.homeSite):'— not found in Workers list'}</div>
@@ -346,6 +350,7 @@ function renderWeek(){
     </div>`;
   }).join('');
   const cf=document.getElementById('closeFoot'); if(cf) cf.textContent=`This week closes ${WEEK.closeDayName} — change your hours any time until then.`;
+  const sb=document.getElementById('submit'); if(sb){ sb.disabled=!WEEK.homeSite; sb.title=WEEK.homeSite?'':'Your site isn’t set up yet — ask the office to add you to the staff list.'; }
   calcWeekTotal();
 }
 // daily allowances for a site on a given date (Allowances "Days" column limits some to certain weekdays; 0 = Sunday)
@@ -471,6 +476,7 @@ function saveWarnings(data){
   if(w.length) alert('Week saved, but '+w.join(' and ')+'. Please let your supervisor know.');
 }
 async function submitWeek(){
+  if(!WEEK.homeSite){ alert('Your site isn’t set up yet, so this week can’t be saved.\n\nPlease ask the office to add you to the staff list, then re-open this app.'); return; }
   if(WEEK.rejected && weekSnap()===WEEK_SNAP && !confirm('You haven’t changed anything on this sent-back week. Send it back to your supervisor unchanged?')) return;
   const bad=incompleteLines();
   if(bad.length && !confirm('These lines are missing a work order or hours, or the work order isn’t on the list, so they — and their comments — won’t be saved:\n\n'+bad.join('\n')+'\n\nSave the rest anyway? (Cancel to go back and fix them.)')) return;
@@ -523,7 +529,7 @@ function tickCountdown(){
 setInterval(tickCountdown,30000);
 
 /* Version badge (shown on every screen) + always-check-for-updates on load */
-const APP_VERSION='1.5';
+const APP_VERSION='1.6';
 document.getElementById('verbadge').textContent='v'+APP_VERSION;
 document.getElementById('signinVer').textContent='Version '+APP_VERSION;
 if('serviceWorker' in navigator && location.hostname!=='localhost' && location.hostname!=='127.0.0.1'){
