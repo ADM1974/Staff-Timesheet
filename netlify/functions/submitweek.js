@@ -1,8 +1,18 @@
-// Saves the signed-in staff member's whole week — REPLACES their rows for the
-// open week: the new rows are written first and only then are the old ones removed,
+// Saves ONE of the signed-in staff member's weeks — REPLACES their rows for that
+// week: the new rows are written first and only then are the old ones removed,
 // so a save that fails part-way is undone and leaves the week as it was. Week boundary is the home site's; hours are per
 // the day's chosen site; allowances are validated against that day's site.
-const { getAppToken, validateStaffToken, getActiveSites, getSitesMap, getHomeSite, getAllowancesBySite, allowedOnDate, weekContext, getUserEntries, getRejectedWeek, createItemResilient, deleteItem, pool, getWorkOrdersBySite, listedWorkOrder } = require('./staff');
+//
+// Submit stays WEEKLY even for fortnightly staff: a fortnightly worker's app shows both
+// weeks of the pay period but saves one week at a time, so each save targets the single week
+// its days fall in (one of the period's weeks, or a sent-back week being fixed).
+//
+// Locking moved from Approved → PROCESSED: a day/week locks only once payroll has stamped it
+// processed (the Notes marker). An approved-but-unprocessed day stays editable — if the worker
+// edits it (the app flags that day `edited`) its approved rows are replaced with fresh Submitted
+// rows, so it drops back to Submitted and must be re-approved (approved hours always = paid hours).
+// Approved days the worker did NOT edit are kept exactly as they are.
+const { getAppToken, validateStaffToken, getActiveSites, getSitesMap, getWorkerInfo, getFortnightAnchor, getAllowancesBySite, allowedOnDate, periodContext, getUserEntries, getRejectedWeek, createItemResilient, deleteItem, pool, getWorkOrdersBySite, listedWorkOrder } = require('./staff');
 const { getRoster, rosterLabel, allowanceForShift } = require('./roster-snapshot');
 
 exports.handler = async (event) => {
@@ -18,16 +28,21 @@ exports.handler = async (event) => {
   try {
     const token = await getAppToken();
     const sitesMap = await getSitesMap(token);
-    const homeSite = await getHomeSite(token, user.email, sitesMap);
+    const { homeSite, payCycle } = await getWorkerInfo(token, user.email, sitesMap);
     // No home site = not on the Workers list. Without it the pay-week boundary can't be
     // worked out (it would default to a Sunday close and mis-date the week), so refuse the
     // save until the office adds them. Prevents invisible / wrongly-dated timesheets.
     if (!homeSite) return bad("Your site isn't set up yet, so this week can't be saved. Please ask the office to add you to the staff list, then re-open the app.");
     const closeDayIdx = (sitesMap.byName[String(homeSite || '').toLowerCase()] || {}).closeDayIndex || 0;
-    const wk = weekContext(closeDayIdx);
+    const anchor = await getFortnightAnchor(token);
     const rejected = await getRejectedWeek(token, user.id, closeDayIdx);
-    const submittedDates = (Array.isArray(data.days) ? data.days : []).map(d => String(d.date || '').slice(0, 10));
-    const target = (rejected && submittedDates.some(d => rejected.days.includes(d))) ? rejected : wk;  // re-submitting a sent-back week, or the open week
+    const submittedDates = (Array.isArray(data.days) ? data.days : []).map(d => String(d.date || '').slice(0, 10)).filter(Boolean);
+    // Candidate weeks the save could be for: the weeks of the current open period, plus the
+    // sent-back week being fixed (deduped). Submit is weekly, so one save = one of these weeks.
+    const candidates = [...periodContext(closeDayIdx, payCycle, anchor).weeks];
+    if (rejected) for (const w of periodContext(closeDayIdx, payCycle, anchor, rejected).weeks) if (!candidates.some(c => c.weekStart === w.weekStart)) candidates.push(w);
+    const target = submittedDates.length ? candidates.find(w => submittedDates.some(d => w.days.includes(d))) : null;
+    if (!target) return bad('This week is no longer open — please reload and try again.');
     const open = new Set(target.days);
     const activeSites = new Set(await getActiveSites(token));
     const allowancesBySite = await getAllowancesBySite(token, sitesMap);
@@ -39,22 +54,29 @@ exports.handler = async (event) => {
     ]);
     const savedWos = new Set(existing.map(it => String((it.fields || {}).WorkOrder || '').trim().toLowerCase()).filter(Boolean));
 
-    // Approved days are locked: a save never changes, deletes or re-sends them (a supervisor
-    // can approve part of a week and send the rest back). Their rows are kept as they are.
+    // Lock point = PROCESSED (paid), detected from the payroll Notes marker — not merely approved.
+    const isProcessed = it => /Processed for payroll by /i.test(String((it.fields || {}).Notes || ''));
     const isApproved = it => String((it.fields || {}).Status || '') === 'Approved';
     const isWeeklyRow = it => { const f = it.fields || {}; return String(f.RowType || 'Hours') === 'Allowance' && weeklySet.has(String(f.Allowance || f.WorkOrder || '').trim()); };
     const rowDate = it => String((it.fields || {}).EntryDate || '').slice(0, 10);
-    const lockedDates = new Set(existing.filter(it => isApproved(it) && !isWeeklyRow(it)).map(rowDate));
-    const weekLocked = existing.some(it => isApproved(it) && isWeeklyRow(it));
-    const keepRow = it => isApproved(it) || (isWeeklyRow(it) ? weekLocked : lockedDates.has(rowDate(it)));
+    // Days the worker chose to edit (the app flags an approved day it reopened for editing).
+    const editedDates = new Set((Array.isArray(data.days) ? data.days : []).filter(d => d && d.edited).map(d => String(d.date || '').slice(0, 10)));
+    const processedDates = new Set(existing.filter(it => isProcessed(it) && !isWeeklyRow(it)).map(rowDate));   // paid → locked
+    const approvedDates = new Set(existing.filter(it => isApproved(it) && !isProcessed(it) && !isWeeklyRow(it)).map(rowDate));
+    // Kept untouched: paid days, and approved days the worker did NOT edit. Everything else on
+    // the week is replaced — so an edited approved day drops back to Submitted automatically.
+    const keptDates = new Set([...processedDates, ...[...approvedDates].filter(d => !editedDates.has(d))]);
+    const weekProcessed = existing.some(it => isProcessed(it) && isWeeklyRow(it));
+    const weekAllowKept = weekProcessed || (!data.weekAllowancesEdited && existing.some(it => isApproved(it) && !isProcessed(it) && isWeeklyRow(it)));
+    const keepRow = it => isProcessed(it) || (isWeeklyRow(it) ? weekAllowKept : keptDates.has(rowDate(it)));
     // Re-sending a week the supervisor sent back → say so on its rows (shown on their card)
-    const resent = rejected && target === rejected
+    const resent = rejected && target.weekStart === rejected.weekStart
       ? ' · Re-sent after being sent back' + (rejected.reason ? ` (“${rejected.reason.replace(/[“”]/g, '"').slice(0, 120)}”)` : '') : '';
 
     const clean = [];
     for (const day of (Array.isArray(data.days) ? data.days : [])) {
       const date = String(day.date || '').slice(0, 10);
-      if (!open.has(date) || lockedDates.has(date)) continue;
+      if (!open.has(date) || keptDates.has(date)) continue;
       const site = String(day.site || '').trim();
       if (!site) continue;
       if (!activeSites.has(site)) return bad('Unknown or inactive site: ' + site);
@@ -77,9 +99,9 @@ exports.handler = async (event) => {
       const workShifts = (roster.byDate[date] || []).filter(x => !allowanceForShift(x.name, allowancesBySite[x.site]));   // On call etc. are allowances, not the shift
       clean.push({ date, site, lines, allowances, shiftWorked, rosteredShift: rosterLabel(workShifts).slice(0, 255) });
     }
-    const weekAllowances = (weekLocked ? [] : Array.isArray(data.weekAllowances) ? data.weekAllowances : [])
+    const weekAllowances = (weekAllowKept ? [] : Array.isArray(data.weekAllowances) ? data.weekAllowances : [])
       .map(a => String(a || '').trim())
-      .filter(a => weeklySet.has(a));             // weekly allowances = the home site's
+      .filter(a => weeklySet.has(a));             // weekly allowances = the home site's (kept as-is if paid/approved-unedited)
 
     // The new rows, grouped so each day is written in order (line order is kept);
     // different days are written side by side.
@@ -129,7 +151,7 @@ exports.handler = async (event) => {
     }
     await pool(existing.filter(it => !keepRow(it)), 4, it => deleteItem(token, it.id));
     const created = createdIds.length;
-    return { statusCode: 200, headers, body: JSON.stringify({ ok: true, created, commentsShortened: cols.shortened || 0, commentsDropped: cols.dropped || 0, jobsDropped: cols.jobsDropped || 0, weekStart: wk.weekStart, weekEnd: wk.weekEnd }) };
+    return { statusCode: 200, headers, body: JSON.stringify({ ok: true, created, commentsShortened: cols.shortened || 0, commentsDropped: cols.dropped || 0, jobsDropped: cols.jobsDropped || 0, weekStart: target.weekStart, weekEnd: target.weekEnd }) };
   } catch (err) {
     console.error(err);
     return { statusCode: 502, headers, body: JSON.stringify({ ok: false, error: 'server' }) };

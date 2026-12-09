@@ -129,8 +129,13 @@ function emailFromName(name) {
 // "ContractHours" number column; 0 = not set). A row matches the signed-in email by
 // EITHER an explicit "Email" column OR the email generated from the worker's name
 // (Title). Site may be plain text/choice or a Lookup.
+// PayCycle: optional "PayCycle" choice column on the Workers list (Weekly / Fortnightly).
+// Anything that isn't clearly "Fortnightly" (blank, missing column, "Weekly") = Weekly,
+// so staff default to today's weekly behaviour until the office sets them to Fortnightly.
+function payCycleOf(f) { return /fortnight/i.test(String(f.PayCycle || '')) ? 'Fortnightly' : 'Weekly'; }
+
 async function getWorkerInfo(token, email, sitesMap) {
-  const none = { homeSite: '', contractHours: 0 };
+  const none = { homeSite: '', contractHours: 0, payCycle: 'Weekly' };
   const want = String(email || '').trim().toLowerCase();
   if (!want) return none;
   const base = `https://graph.microsoft.com/v1.0/sites/${process.env.SP_SITE_ID}`;
@@ -149,9 +154,35 @@ async function getWorkerInfo(token, email, sitesMap) {
       if (lid != null) hs = sitesMap.byId[String(lid)] || '';
     }
     const ch = parseFloat(f.ContractHours);
-    return { homeSite: hs, contractHours: ch > 0 ? ch : 0 };
+    return { homeSite: hs, contractHours: ch > 0 ? ch : 0, payCycle: payCycleOf(f) };
   }
   return none;
+}
+
+// The shared fortnight anchor: one reference week-start date (ISO) that fixes which two
+// weeks pair into a fortnightly pay period. Stored once in SharePoint on the Settings list
+// (the Title "FortnightAnchor" row, its Value an ISO date), so every app agrees. Weekly staff
+// ignore it. Blank/absent = fortnights not set up yet (callers then fall back to weekly).
+// Cached 10 min while the instance stays warm.
+let _anchor = null;
+async function getFortnightAnchor(token) {
+  if (_anchor && _anchor.exp > Date.now()) return _anchor.v;
+  let v = '';
+  try {
+    const list = await findList(token, 'settings');
+    if (list) {
+      const base = `https://graph.microsoft.com/v1.0/sites/${process.env.SP_SITE_ID}`;
+      const r = await fetch(`${base}/lists/${list.id}/items?expand=fields&$top=999`, { headers: { Authorization: 'Bearer ' + token } });
+      if (r.ok) {
+        const row = ((await r.json()).value || []).map(it => it.fields || {})
+          .find(f => String(f.Title || '').trim().toLowerCase() === 'fortnightanchor');
+        const d = row ? String(row.Value || '').slice(0, 10) : '';
+        if (/^\d{4}-\d{2}-\d{2}$/.test(d)) v = d;
+      }
+    }
+  } catch (e) { console.warn('fortnight anchor', e.message); }
+  _anchor = { v, exp: Date.now() + 10 * 60 * 1000 };
+  return v;
 }
 async function getHomeSite(token, email, sitesMap) { return (await getWorkerInfo(token, email, sitesMap)).homeSite; }
 
@@ -321,6 +352,45 @@ function weekContext(closeDayIdx) {
   return { ...computeOpenWeek(closeDayIdx), closeDayName: WEEKDAYS[closeDayIdx] };
 }
 
+const _msOf = iso => { const [y, m, d] = String(iso).slice(0, 10).split('-').map(Number); return Date.UTC(y, m - 1, d); };
+// A 7-day week built from its (already close-day-aligned) start date.
+function weekFromStart(startIso) {
+  const s = _msOf(startIso);
+  const days = []; for (let i = 0; i < 7; i++) days.push(_iso(s + i * 86400000));
+  return { weekStart: days[0], weekEnd: days[6], days };
+}
+// The 2-week pay period (14 ISO days) that contains week `wk`, paired off the shared anchor.
+// The anchor's own week (for this close day) is a "week 1"; weeks an even number of weeks away
+// are also week-1s (period starts there), odd ones are week-2s (period started the week before).
+function fortnightPeriod(wk, closeDayIdx, anchorIso) {
+  const anchorWk = weekFor(anchorIso, closeDayIdx);
+  const diffWeeks = Math.round((_msOf(wk.weekStart) - _msOf(anchorWk.weekStart)) / (7 * 86400000));
+  const isSecondWeek = (((diffWeeks % 2) + 2) % 2) === 1;
+  const firstStart = isSecondWeek ? _iso(_msOf(wk.weekStart) - 7 * 86400000) : wk.weekStart;
+  const w1 = weekFromStart(firstStart);
+  const w2 = weekFromStart(_iso(_msOf(firstStart) + 7 * 86400000));
+  return { weekStart: w1.weekStart, weekEnd: w2.weekEnd, days: [...w1.days, ...w2.days], weeks: [w1, w2] };
+}
+
+// The pay PERIOD to show: one week for Weekly staff, two paired weeks for Fortnightly.
+// `containWeek` centres the period on a specific week (e.g. a sent-back week to fix); omit it
+// for the current open week. Returns { weekStart, weekEnd, days, closeDayName, payCycle,
+// weeks:[{weekStart,weekEnd,days,closeDayName}] } — `days` spans the whole period; `weeks`
+// gives each 7-day week (submit/approve stay weekly, one week at a time).
+function periodContext(closeDayIdx, payCycle, anchorIso, containWeek) {
+  const closeDayName = WEEKDAYS[closeDayIdx];
+  const wk = containWeek
+    ? weekFromStart(containWeek.weekStart)
+    : computeOpenWeek(closeDayIdx);
+  if (String(payCycle) !== 'Fortnightly' || !/^\d{4}-\d{2}-\d{2}$/.test(String(anchorIso || ''))) {
+    return { weekStart: wk.weekStart, weekEnd: wk.weekEnd, days: wk.days, closeDayName, payCycle: 'Weekly',
+      weeks: [{ ...wk, closeDayName }] };
+  }
+  const p = fortnightPeriod(wk, closeDayIdx, anchorIso);
+  return { weekStart: p.weekStart, weekEnd: p.weekEnd, days: p.days, closeDayName, payCycle: 'Fortnightly',
+    weeks: p.weeks.map(w => ({ ...w, closeDayName })) };
+}
+
 // All of a user's Timesheets rows, by the ContractorId key (for staff this holds
 // their 365 object id). Pass the result to getUserEntries/getRejectedWeek so one
 // request serves both.
@@ -452,6 +522,8 @@ exports.pool = pool;
 exports.getSitesMap = getSitesMap;
 exports.getHomeSite = getHomeSite;
 exports.getWorkerInfo = getWorkerInfo;
+exports.getFortnightAnchor = getFortnightAnchor;
+exports.periodContext = periodContext;
 exports.findList = findList;
 exports.getAllowancesBySite = getAllowancesBySite;
 exports.allowedOnDate = allowedOnDate;
