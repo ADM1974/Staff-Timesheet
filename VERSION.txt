@@ -1,11 +1,21 @@
-Staff Timesheet — VERSION 1  (2026-06-27)
+Staff Timesheet — app version 1.7  (badge = APP_VERSION in index.html)
 
 Separate staff app. Same weekly timesheet UI as the contractor app, but staff
 sign in with their Microsoft 365 account (no code). Their hours write to the SAME
 Timesheets SharePoint list, keyed by their 365 account id, so contractor + staff
 hours sit together.
 
-NO new SharePoint changes needed (reuses Timesheets + the ContractorId column,
+1.7 — Per-employee fortnightly pay. Fortnightly staff see BOTH weeks of their pay
+period on one screen (weekly staff unchanged); each week is still saved and approved
+one at a time. Lock point moved from Approved → PROCESSED: an approved-but-unpaid day
+stays editable, and editing it sends it back to Submitted for re-approval; only a day
+payroll has processed (paid) is locked.
+  Needs two SharePoint changes (see README "Fortnightly pay"): a PayCycle choice
+  column (Weekly/Fortnightly, default Weekly) on the Workers list, and a Settings row
+  Title "FortnightAnchor", Value an ISO week-start date (the shared fortnight anchor).
+  Both are optional — with neither, every worker behaves exactly as Weekly.
+
+Otherwise NO new SharePoint changes (reuses Timesheets + the ContractorId column,
 Sites, and Settings from the contractor app).
 
 Setup (see README.md):
@@ -18,4 +28,4 @@ Env vars (Netlify, staff site):
   TENANT_ID, CLIENT_ID, CLIENT_SECRET, SP_SITE_ID, LIST_ID   (app-only — SharePoint writes)
   STAFF_CLIENT_ID                                            (the staff registration's client id)
 
-After deploy the sign-in screen reads "Version 1".
+After deploy the sign-in screen reads the current app version (APP_VERSION).

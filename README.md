@@ -52,6 +52,34 @@ Open the site → **Sign in with Microsoft** → you should land on your week �
 hours → Submit → check a row appears in Timesheets with your name and `Notes` =
 "Staff app · <your email>".
 
+## Fortnightly pay (per employee)
+
+Staff can be paid **weekly** (default) or **fortnightly**. A fortnightly worker sees **both
+weeks** of their pay period on the one screen; each week is still filled, saved and approved on
+its own (nothing about submission or approval changes). Weekly workers are unchanged.
+
+Two **optional** SharePoint changes switch it on — with neither, every worker behaves as Weekly:
+
+1. **Workers list → `PayCycle` column.** Add a **Choice** column named exactly `PayCycle`, choices
+   `Weekly` and `Fortnightly`, default `Weekly`. Set a worker to `Fortnightly` to pair their weeks.
+   (Anything that isn't `Fortnightly` — blank, missing column, `Weekly` — is treated as Weekly.)
+2. **Settings list → `FortnightAnchor` row.** Add one row with **Title** `FortnightAnchor` and
+   **Value** an ISO date (`YYYY-MM-DD`) that is the start of a reference pay fortnight. This single
+   shared date fixes which two weeks pair together, so every app agrees. Weekly staff ignore it.
+   (Current value in use: `2026-12-01`.) The week each worker's fortnight starts on is derived from
+   this date **and** their home site's close day, so sites with different close days still pair
+   their own weeks consistently.
+
+**Lock point = processed, not approved.** A day/week locks (becomes read-only in the app) only once
+payroll has **processed** it for pay — the `Processed for payroll by … on …` marker payroll writes
+to each row's `Notes`. Before that, an **approved** day stays editable by the worker: changing an
+approved day re-saves it as **Submitted**, so it must be re-approved before payroll (approved hours
+always equal paid hours). This applies to weekly and fortnightly workers alike.
+
+> Porting note: this is the canonical implementation in the Staff app. The BNE and Site/Contractor
+> apps (`week.js` / `submitweek.js` / `index.html`) and the Supervisor/payroll app still need the
+> same change; they share near-identical code. Until then they keep the old Approved = locked rule.
+
 ## Allowances (shift types, e.g. Night Shift)
 
 Set up in the **Allowances** SharePoint list, one row per allowance per site — no redeploy:
