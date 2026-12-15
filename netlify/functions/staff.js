@@ -394,11 +394,21 @@ function periodContext(closeDayIdx, payCycle, anchorIso, containWeek) {
 // All of a user's Timesheets rows, by the ContractorId key (for staff this holds
 // their 365 object id). Pass the result to getUserEntries/getRejectedWeek so one
 // request serves both.
+// Follows EVERY @odata.nextLink: a filter on a non-indexed column over a big list comes
+// back in pages (often short or even empty ones), and the newest rows — the ones just
+// saved — sit on the later pages. Reading only the first page made saves "vanish".
 async function getUserRows(token, userKey) {
-  const url = `https://graph.microsoft.com/v1.0/sites/${process.env.SP_SITE_ID}/lists/${process.env.LIST_ID}/items?expand=fields&$top=999&$filter=fields/ContractorId eq '${userKey}'`;
-  const r = await fetch(url, { headers: { Authorization: 'Bearer ' + token, Prefer: 'HonorNonIndexedQueriesWarningMayFailRandomly' } });
-  if (!r.ok) throw new Error('graph entries ' + r.status + ' ' + (await r.text()));
-  return (await r.json()).value || [];
+  let url = `https://graph.microsoft.com/v1.0/sites/${process.env.SP_SITE_ID}/lists/${process.env.LIST_ID}/items?expand=fields&$top=999&$filter=fields/ContractorId eq '${userKey}'`;
+  const out = [];
+  for (let page = 0; url; page++) {
+    if (page >= 200) throw new Error('graph entries: too many pages');
+    const r = await fetch(url, { headers: { Authorization: 'Bearer ' + token, Prefer: 'HonorNonIndexedQueriesWarningMayFailRandomly' } });
+    if (!r.ok) throw new Error('graph entries ' + r.status + ' ' + (await r.text()));
+    const j = await r.json();
+    out.push(...(j.value || []));
+    url = j['@odata.nextLink'] || '';
+  }
+  return out;
 }
 
 // A user's Timesheets rows within [weekStart,weekEnd] (rows = getUserRows result, if already fetched).
