@@ -1,9 +1,18 @@
-Staff Timesheet — app version 1.7  (badge = APP_VERSION in index.html)
+Staff Timesheet — app version 1.7.2  (badge = APP_VERSION in index.html)
 
 Separate staff app. Same weekly timesheet UI as the contractor app, but staff
 sign in with their Microsoft 365 account (no code). Their hours write to the SAME
 Timesheets SharePoint list, keyed by their 365 account id, so contractor + staff
 hours sit together.
+
+1.7.2 (16 Dec 2026) — STOP DUPLICATE WEEKS.
+ - Server: after a save replaces the week, it re-reads the week and removes any older
+   row the first read missed (same keep rules: processed and approved-unedited days are
+   kept; rows created after the save started, e.g. BNE job app, are left alone). This is
+   what let re-saves stack full copies of a week (Dave 3x, Vinit 2x, Kaleb "Lost time sheet").
+ - App: if a save worked but the week doesn't show it afterwards, a message tells the
+   person NOT to enter it again.
+ - App: a day over 16 h asks "is that right?" before saving (double entry check).
 
 1.7.1 (server only, 16 Dec 2026) — FIX: "Saved" but the week came back empty/old.
 Reading a person's rows took only the FIRST page from SharePoint; the Timesheets

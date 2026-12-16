@@ -519,6 +519,9 @@ async function submitWeek(wi){
       allowances:(d.allowances||[]), shiftWorked:d.shiftWorked||'' }; })
     .filter(d=>!d.locked && (d.edited || (d.site && (d.lines.length || d.allowances.length))));
   const noHours=days.filter(d=>d.site && !d.lines.length && d.allowances.some(a=>a!==holidayAllowance(d))).map(d=>`${dayLabel(d.date)}: ${d.allowances.join(', ')}`);   // a public holiday on its own is fine
+  // Very long days are almost always the same hours entered twice — check before saving.
+  const longDays=days.map(d=>({d,h:d.lines.reduce((s,l)=>s+l.hr,0)})).filter(x=>x.h>16).map(x=>`${dayLabel(x.d.date)}: ${x.h} h`);
+  if(longDays.length && !confirm('These days add up to more than 16 hours:\n\n'+longDays.join('\n')+'\n\nIs that right? Check you haven’t entered the same hours twice (e.g. a job line AND a day total). Cancel to go back and fix.')) return;
   if(noHours.length && !confirm('These days have allowances but no hours:\n\n'+noHours.join('\n')+'\n\nSubmit them anyway? (Cancel to go back and fix — e.g. untick if you didn’t work.)')) return;
   const btn=document.getElementById('sv'+wi), lbl=btn?btn.textContent:''; if(btn){ btn.disabled=true; btn.textContent='Saving…'; }
   try{
@@ -529,6 +532,11 @@ async function submitWeek(wi){
     toast(`Saved — ${data.created} entr${data.created===1?'y':'ies'}`);
     saveWarnings(data);
     await loadWeek();
+    // Saved but not showing yet → say so plainly, so nobody types the week in again
+    // (that's how duplicate weeks and "Lost time sheet" lines happened, Dec 2026).
+    const shown=WEEK&&WEEK.weeks[wi]?DAYS_IN(wi).reduce((s,di)=>s+WEEK.days[di].lines.reduce((t,l)=>t+(parseFloat(l.hr)||0),0),0):0;
+    if(data.confirmed===false || (data.savedHours>0 && shown<data.savedHours-0.01))
+      alert(`Your week WAS saved (${data.savedHours} h), but it isn’t showing here yet.\n\nPlease do NOT enter it again. Close the app and reopen it in a few minutes. If it still looks empty, tell your supervisor rather than re-entering it.`);
   }catch(e){ if(!(e instanceof ReauthNeeded)) toast((e&&e.message&&e.message!=='save')?e.message:'Couldn’t save — check signal and try again'); }
   finally{ const b=document.getElementById('sv'+wi); if(b){ b.disabled=false; b.textContent=lbl||'Save week'; } }
 }
@@ -563,7 +571,7 @@ function tickCountdown(){
 setInterval(tickCountdown,30000);
 
 /* Version badge (shown on every screen) + always-check-for-updates on load */
-const APP_VERSION='1.7';
+const APP_VERSION='1.7.2';
 document.getElementById('verbadge').textContent='v'+APP_VERSION;
 document.getElementById('signinVer').textContent='Version '+APP_VERSION;
 if('serviceWorker' in navigator && location.hostname!=='localhost' && location.hostname!=='127.0.0.1'){

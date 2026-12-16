@@ -141,6 +141,8 @@ exports.handler = async (event) => {
 
     // REPLACE the week: write the new rows first; if anything fails, remove what was
     // written and leave the old week untouched. Only after a full write are the old rows removed.
+    const saveStarted = new Date().toISOString();     // rows created after this aren't old copies (see duplicate guard)
+    const savedHours = clean.reduce((s, d) => s + d.lines.reduce((t, l) => t + l.hr, 0), 0);
     const cols = {};                                  // optional columns found missing + comment counts (shared by the save)
     const createdIds = [];
     try {
@@ -151,7 +153,31 @@ exports.handler = async (event) => {
     }
     await pool(existing.filter(it => !keepRow(it)), 4, it => deleteItem(token, it.id));
     const created = createdIds.length;
-    return { statusCode: 200, headers, body: JSON.stringify({ ok: true, created, commentsShortened: cols.shortened || 0, commentsDropped: cols.dropped || 0, jobsDropped: cols.jobsDropped || 0, weekStart: target.weekStart, weekEnd: target.weekEnd }) };
+
+    // DUPLICATE GUARD (16 Dec 2026). A save REPLACES the week, but only the rows the read
+    // above found. When that read came back short (the paging fault fixed in 1.7.1), the
+    // old rows were never removed and every re-save stacked another full copy of the week
+    // (Dave 3×, Vinit 2×, Kaleb's "Lost time sheet" lines). So re-read the week now and
+    // remove any older row the first read missed, by the same keep rules. Rows created
+    // after this save started (e.g. the BNE job app writing a job meanwhile) are left alone.
+    let duplicatesRemoved = 0, confirmed = true;
+    try {
+      const mine = new Set(createdIds.map(String));
+      const after = await getUserEntries(token, user.id, target.weekStart, target.weekEnd);
+      const missed = after.filter(it => !mine.has(String(it.id)) && !keepRow(it)
+        && String(it.createdDateTime || '') < saveStarted);
+      if (missed.length) {
+        console.warn(`submitweek: ${user.email} ${target.weekStart} — removing ${missed.length} row(s) the first read missed`);
+        await pool(missed, 4, it => deleteItem(token, it.id));
+        duplicatesRemoved = missed.length;
+      }
+      const seen = new Set(after.map(it => String(it.id)));
+      confirmed = createdIds.every(id => seen.has(String(id)));   // false = saved, but not readable back yet
+    } catch (e) {
+      console.error('submitweek duplicate check', e);
+      confirmed = false;
+    }
+    return { statusCode: 200, headers, body: JSON.stringify({ ok: true, created, savedHours, duplicatesRemoved, confirmed, commentsShortened: cols.shortened || 0, commentsDropped: cols.dropped || 0, jobsDropped: cols.jobsDropped || 0, weekStart: target.weekStart, weekEnd: target.weekEnd }) };
   } catch (err) {
     console.error(err);
     return { statusCode: 502, headers, body: JSON.stringify({ ok: false, error: 'server' }) };
