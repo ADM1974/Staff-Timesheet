@@ -161,6 +161,12 @@ week's roster for that day, e.g. `Night 18:00–06:00 (BNE)`), so a supervisor c
 Contractors aren't in Teams, so this is staff-app only.
 
 ## Notes
+- **Reading the Timesheets list: always follow every page.** A `$filter` on a
+  non-indexed column (ContractorId, Status, EntryDate) over a list this big comes back
+  in several pages — some short or even empty — and the newest rows sit on the later
+  pages. Every read must follow `@odata.nextLink` until there is none (see
+  `getUserRows` in `staff.js`). Reading only the first page caused the Dec 2026 "Saved, but
+  the week comes back empty" bug (fixed 16 Dec 2026).
 - **Identity is verified server-side** — the function checks the Microsoft token's
   signature, your tenant, and audience, so a forged sign-in can't write data.
 - SharePoint writes still use the **app-only** connection (the contractor app's creds),
