@@ -18,10 +18,10 @@ hours sit together.
 Reading a person's rows took only the FIRST page from SharePoint; the Timesheets
 list is now big enough that rows come back over several pages, and newly saved
 rows sit on the later ones. getUserRows now follows every page. (Badge stays 1.7.)
-  Rows hidden while the bug was active may have left a person-week with TWO sets of
-  Submitted rows (two BatchIDs for the same days): a re-save added new rows but could
-  only remove the old rows it could see. Re-saving the week now clears them. A check
-  of the Timesheets list for such weeks is still to do.
+  Rows hidden while the bug was active left some person-weeks with extra full copies
+  (several BatchIDs for the same days): a re-save added new rows but could only remove
+  the old rows it could see. Re-saving the week now clears them (and 1.7.2 double-checks
+  after every save). Weeks nobody re-saves keep their copies until they're cleaned up.
   Same fix shipped the same day in the BNE, Contractor and Supervisor apps.
 
 1.7 — Per-employee fortnightly pay. Fortnightly staff see BOTH weeks of their pay
