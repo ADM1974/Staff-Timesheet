@@ -61,8 +61,21 @@ exports.handler = async (event) => {
       const sm = sitesMap.byName[site.toLowerCase()];
       // a day either side too, for the "next to a public holiday" certificate rule
       const hols = sm ? await holidaysForSite(token, sm, L.isoOf(L.msOf(start) - 86400000), L.isoOf(L.msOf(end) + 86400000)).catch(() => ({})) : {};
-      const days = L.workingDays(start, end, hols);
-      if (!days.length) return { error: 'Those dates are all weekends or public holidays.' };
+      // Shift workers (site on Teams Shifts, roster published): the days they're rostered on,
+      // weekends included. Otherwise Mon–Fri. Public holidays are never counted as leave.
+      let days = null, rostered = null;
+      const teamId = siteInfo.teamId;
+      if (teamId && user.id) {
+        try { const ro = await L.rosteredDays(token, teamId, user.id, start, end, tz); if (ro && ro.covered) rostered = ro.days; }
+        catch (e) { console.warn('leave roster', e.message || e); }
+      }
+      if (rostered) {
+        days = rostered.filter(d => !hols[d]);
+        if (!days.length) return { error: rostered.length ? 'You’re only rostered on public holidays in those dates.' : 'You’re not rostered on for any of those days.' };
+      } else {
+        days = L.workingDays(start, end, hols);
+        if (!days.length) return { error: 'Those dates are all weekends or public holidays.' };
+      }
       const clash = own.find(r => L.ACTIVE.includes(r.status) && L.daysOf(r).some(d => days.includes(d)));
       if (clash) return { error: `You already have ${clash.type} on some of those days.` };
       let per = hoursPerDay;
@@ -71,7 +84,8 @@ exports.handler = async (event) => {
       const dayHours = Object.fromEntries(days.map(d => [d, per]));
       const others = L.othersOff(requests, site, days, '', email);
       const rules = L.evaluateRules({ type, start, days, today, site, siteMax: siteInfo.max || 0, others });
-      const skipped = Object.entries(hols).filter(([d]) => d >= start && d <= end).map(([d, n]) => `${L.fmtDay(d)} is ${n} — not counted`);
+      const skipped = Object.entries(hols).filter(([d]) => d >= start && d <= end && (!rostered || rostered.includes(d))).map(([d, n]) => `${L.fmtDay(d)} is ${n} — not counted`);
+      if (rostered) skipped.push('Counted from your Teams Shifts roster — only the days you’re rostered on');
       return { type, start, end, days, dayHours, hours: Math.round(per * days.length * 100) / 100, rules, skipped, evidence: L.evidenceReason(type, days, hols) };
     };
 

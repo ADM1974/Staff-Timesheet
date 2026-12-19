@@ -297,6 +297,37 @@ async function addTimeOff(token, teamId, userId, start, end, site) {
   if (!r.ok) throw new Error('add time off ' + r.status + ' ' + (await r.text()).slice(0, 300));
   return (await r.json()).id;
 }
+// Shift workers: the days in [start, end] the person is rostered on in Teams Shifts (local
+// date the shift starts; Oncall shifts don't count — they carry no hours). covered = false
+// when the published roster has none of their shifts within a week of the dates (roster not
+// out yet) — the caller then falls back to Mon–Fri working days.
+async function rosteredDays(token, teamId, userId, start, end, fallbackTz) {
+  if (!teamId || !userId) return null;
+  const tz = await teamTz(token, teamId, fallbackTz);
+  const from = zonedMidnightUtc(isoOf(msOf(start) - 7 * 86400000), tz), to = zonedMidnightUtc(isoOf(msOf(end) + 8 * 86400000), tz);
+  const base = `https://graph.microsoft.com/v1.0/teams/${teamId}/schedule/shifts`;
+  const read = async (url) => {
+    const out = [];
+    for (let page = 0; url && page < 60; page++) {
+      const r = await shiftsFetch(token, url);
+      if (!r.ok) throw new Error('shifts ' + r.status);
+      const j = await r.json();
+      out.push(...(j.value || []));
+      url = j['@odata.nextLink'] || '';
+    }
+    return out;
+  };
+  let items;
+  try { items = await read(base + '?$filter=' + encodeURIComponent(`sharedShift/startDateTime ge ${from} and sharedShift/endDateTime le ${to}`)); }
+  catch (_) { items = await read(base); }                                    // filter refused: read it all
+  const localDay = iso => new Intl.DateTimeFormat('en-CA', { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(iso));
+  const lo = Date.parse(from), hi = Date.parse(to);
+  const mine = items.filter(it => it.userId === userId && it.sharedShift && it.sharedShift.startDateTime
+    && !/on\s*-?\s*call/i.test(String(it.sharedShift.displayName || ''))
+    && Date.parse(it.sharedShift.startDateTime) >= lo && Date.parse(it.sharedShift.startDateTime) < hi);
+  const days = [...new Set(mine.map(it => localDay(it.sharedShift.startDateTime)))].filter(d => d >= start && d <= end).sort();
+  return { covered: mine.length > 0, days, tz };
+}
 async function removeTimeOff(token, teamId, timeOffId) {
   if (!teamId || !timeOffId) return;
   const r = await shiftsFetch(token, `https://graph.microsoft.com/v1.0/teams/${teamId}/schedule/timesOff/${timeOffId}`, { method: 'DELETE' });
@@ -322,5 +353,5 @@ module.exports = {
   ACTIVE, FINAL_OK, yes, findList, listItems, leaveSwitch, leaveOnFor, getLeaveSites, getLeaveTypes, typesForSite,
   publicName, isoOf, msOf, validDate, tzForSite, todayIn, datesBetween, workingDays, zonedMidnightUtc,
   getRequests, daysOf, createRequest, updateRequest, stamp, addHistory, othersOff, evaluateRules, fmtDay,
-  addTimeOff, removeTimeOff, uploadEvidence, evidenceReason, needsEvidence,
+  addTimeOff, removeTimeOff, rosteredDays, uploadEvidence, evidenceReason, needsEvidence,
 };
